@@ -95,7 +95,8 @@ mode. Invalid rollout modes fail closed.
    explicit failure. DDL uses MySQL 5.7-compatible features; tested on 8.0 and 8.4.
 3. Keep `cloud_authorization_mode` absent or `test-accounts` and retain the production
    `cloud_test_account_ids` setting. PHP deployment alone cannot broaden access.
-4. Provision the private verifier below and perform genuine Sandbox purchase,
+4. Deploy the [Lambda verifier](LAMBDA_APPLE_VERIFIER.md), install credentials privately,
+   and perform genuine Sandbox purchase,
    renewal, expiry, refund and restoration tests. Separate Sandbox from Production;
    the client cannot select the server environment or an automatic fallback.
 5. Once migration 003 is present in the target database, run the audited CLI from a
@@ -146,7 +147,9 @@ PHP server-owned `api/config.php` settings (examples contain no secrets):
 | Key | Value |
 | --- | --- |
 | `cloud_authorization_mode` | `test-accounts` until rollout; then `entitlements` |
-| `apple_environment` | `Production` or isolated `Sandbox` |
+| `apple_environment` | Legacy single-environment fallback |
+| `apple_environments` | `Production,Sandbox` only with the independently verifying Lambda router |
+| `apple_verifier_secret_file` | Private absolute bearer-file path outside all document roots |
 | `apple_product_ids` | `com.thinknoise.blobular.cloud.monthly` |
 | `apple_verifier_url` | Private HTTPS base URL, no userinfo/query |
 | `apple_verifier_secret` | At least 32 random characters shared only with verifier |
@@ -157,7 +160,12 @@ names: `BLOBULAR_CLOUD_AUTHORIZATION_MODE`, `BLOBULAR_APPLE_ENVIRONMENT`,
 `BLOBULAR_APPLE_VERIFIER_SECRET`. Existing database/auth/S3 keys are unchanged.
 Never put secrets in `VITE_*`, frontend bundles, source control or deployment output.
 
-## Separate private verifier runtime
+## Lambda verifier and standalone runtime
+
+The production Lambda/API Gateway deployment and private credential-install commands
+are in [LAMBDA_APPLE_VERIFIER.md](LAMBDA_APPLE_VERIFIER.md). Lambda independently
+verifies both Apple environments; the PHP accepted-environment list is server-owned.
+The following standalone mode remains available for an explicitly isolated runtime.
 
 `services/apple-verifier` pins the official `@apple/app-store-server-library` SDK.
 Requires Node 22+ on a separately managed private runtime; PHP/FTP hosting alone is

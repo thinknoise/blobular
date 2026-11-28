@@ -8,7 +8,9 @@ final class FixtureAppleVerifier implements AppleSubscriptionVerifier
     public bool $fail = false;
     public array $failIds = [];
     public int $delayUs = 0;
-    public function transaction(string $id, string $token): array {
+    public array $expectedEnvironments = [];
+    public function transaction(string $id, string $token, ?string $expectedEnvironment = null): array {
+        $this->expectedEnvironments[] = $expectedEnvironment;
         if ($this->fail || in_array($id,$this->failIds,true)) { throw new EntitlementError(503, 'Fixture verifier unavailable.'); }
         if ($this->delayUs > 0) { usleep($this->delayUs); }
         return $this->facts;
@@ -207,6 +209,24 @@ CODE;
         if (is_resource($process)) { proc_terminate($process); proc_close($process); }
     }
 }
+// Both environments are opt-in server configuration; original IDs remain namespaced.
+putenv('BLOBULAR_APPLE_ENVIRONMENTS=Production,Sandbox');
+$dual = new SubscriptionEntitlements($pdo,$config,$apple);
+$prod = array_replace($fact,['originalId'=>'8100','transactionId'=>'8101','appAccountToken'=>$service->accountToken(1)]);
+$apple->facts=[$prod]; $dual->restore(1,'8101',$now);
+$sandbox = array_replace($prod,['environment'=>'Sandbox','appAccountToken'=>$service->accountToken(4)]);
+$apple->facts=[$sandbox]; $dual->restore(4,'8101',$now);
+$check($dual->status(4,false,$now)['active'],'configured Sandbox subscriber has verified access');
+$check(!$service->status(4,false,$now)['active'],'Production-only service ignores Sandbox grants');
+$check((int)$pdo->query("SELECT COUNT(*) FROM ent_fixture_subs WHERE original_id='8100'")->fetchColumn()===2,'environment namespaces prevent original-ID collisions');
+$apple->expectedEnvironments=[];
+$dual->status(4,true,$now+301);
+$check(in_array('Sandbox',$apple->expectedEnvironments,true),'stale Sandbox refresh pins its server-held environment');
+$apple->facts=[$prod];
+$denied(fn()=>$dual->restore(4,'8101',$now,'Sandbox'),503,'refresh rejects a cross-environment verifier response');
+putenv('BLOBULAR_APPLE_ENVIRONMENTS=Production,LocalTesting');
+$denied(fn()=>new SubscriptionEntitlements($pdo,$config,$apple),503,'unsupported environment configuration fails closed');
+putenv('BLOBULAR_APPLE_ENVIRONMENTS');
 putenv('BLOBULAR_CLOUD_AUTHORIZATION_MODE');
 requireCloudAudioWriteAccess(6);
 $denied(fn()=>requireCloudAudioWriteAccess(7),403,'default rollout retains restricted account gate');

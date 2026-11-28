@@ -19,3 +19,10 @@ new prefix until production IAM/bucket settings have been separately verified.
 DynamoDB concept. `lambda/sounds/index.mjs` is its placeholder returning 501.
 Neither is part of the PHP backend or evidence of deployed permissions. These
 files remain unchanged; the PHP implementation reuses existing MySQL accounts.
+
+## Apple subscription verifier
+
+`apple-verifier/template.yaml` and `../scripts/deploy-apple-verifier.py` deploy the
+isolated Lambda/API Gateway verifier, with a Secrets Manager reference and scoped
+execution role. No database, audio bucket, Cognito or upload-policy resource changes.
+See [secure deployment and PHP integration](../docs/LAMBDA_APPLE_VERIFIER.md).

@@ -1,0 +1,121 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Isolated Blobular Apple subscription verification; no audio/database permissions
+Parameters:
+  CodeBucket:
+    Type: String
+  CodeKey:
+    Type: String
+  ExistingSecretArn:
+    Type: String
+    Default: ''
+Conditions:
+  CreateSecret: !Equals [!Ref ExistingSecretArn, '']
+Resources:
+  Credentials:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: blobular/apple-verifier
+      Description: Apple signing credentials and PHP verifier bearer secret; install privately after deployment
+      SecretString: '{"configured":false}'
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/blobular-apple-verifier
+      RetentionInDays: 14
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: VerifierSecretAndLogsOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !If [CreateSecret, !Ref Credentials, !Ref ExistingSecretArn]
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/blobular-apple-verifier:log-stream:*
+  Verifier:
+    Type: AWS::Lambda::Function
+    DependsOn: Logs
+    Properties:
+      FunctionName: blobular-apple-verifier
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: lambda.handler
+      Role: !GetAtt Role.Arn
+      MemorySize: 256
+      Timeout: 29
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Environment:
+        Variables:
+          VERIFIER_SECRET_ARN: !If [CreateSecret, !Ref Credentials, !Ref ExistingSecretArn]
+          APPLE_BUNDLE_ID: com.modelglue.Blobular
+          APPLE_PRODUCT_IDS: com.thinknoise.blobular.cloud.monthly
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: ERROR
+        SystemLogLevel: WARN
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: BlobularAppleVerifier
+      ProtocolType: HTTP
+      Description: Bearer-authenticated verifier for PHP; no browser CORS or request logging
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Verifier.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+  Transactions:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /transaction
+      Target: !Sub integrations/${Integration}
+  Notifications:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /notification
+      Target: !Sub integrations/${Integration}
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+      # Deliberately no access logs containing headers, bodies or signed payloads.
+  Invocation:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Verifier
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/POST/*
+Outputs:
+  Endpoint:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  SecretArn:
+    Value: !If [CreateSecret, !Ref Credentials, !Ref ExistingSecretArn]
+  FunctionName:
+    Value: !Ref Verifier

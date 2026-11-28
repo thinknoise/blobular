@@ -44,11 +44,13 @@ export function createVerifierServer(service, secret) {
       let input;
       try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(400,{error:'Invalid request'}); }
       const keys = input && typeof input === 'object' && !Array.isArray(input) ? Object.keys(input).sort() : [];
-      const expected = req.url === '/transaction' ? ['appAccountToken','transactionId'] : ['signedPayload'];
-      if (JSON.stringify(keys) !== JSON.stringify(expected)) return reply(400,{error:'Invalid request'});
+      const allowed = req.url === '/transaction' ? [['appAccountToken','transactionId'],['appAccountToken','expectedEnvironment','transactionId']] : [['signedPayload']];
+      if (!allowed.some(expected => JSON.stringify(keys) === JSON.stringify(expected))
+        || ('expectedEnvironment' in input && !['Production','Sandbox'].includes(input.expectedEnvironment))) return reply(400,{error:'Invalid request'});
       const snapshots = req.url === '/transaction'
         ? await service.transaction(input.transactionId, input.appAccountToken)
         : await service.notification(input.signedPayload);
+      if (input.expectedEnvironment && snapshots.some(value => value.environment !== input.expectedEnvironment)) throw new InvalidPurchase();
       reply(200,{verified:true,snapshots});
     } catch (error) {
       // Online revocation-check outages are retriable; no request data or SDK errors are logged.
