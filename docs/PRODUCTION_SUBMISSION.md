@@ -28,10 +28,10 @@ If all three checks pass for both accounts, no grant work remains.
 
 ## Verifier configuration and genuine Apple verification
 
-The implementation and pinned Apple SDK already exist in `services/apple-verifier`.
-Use an approved private Node 22+ runtime; FTP-only PHP hosting cannot run this service.
-An operator must confirm the existing runtime, or provision it if absent, using the
-settings in [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md#separate-private-verifier-runtime).
+The existing official Apple SDK verifier is deployed as Lambda/API Gateway in
+us-west-2. Install credentials and connect the PHP bearer file using
+[LAMBDA_APPLE_VERIFIER.md](LAMBDA_APPLE_VERIFIER.md). The standalone runtime below
+is an alternative, not an additional required service.
 
 From the verifier service directory on that private runtime:
 
@@ -60,13 +60,12 @@ The public Apple notification URL, once deployed, is
 `https://modelglue.com/blobular/api/app-store-notifications.php`; configure
 Notifications V2 in App Store Connect for the intended environment.
 
-The current implementation selects one server-owned Apple environment per instance;
-it does not retry Production transactions against Sandbox automatically. Do not
-point a mixed-environment release at one environment and claim both are supported.
-Confirm an isolated Sandbox backend/verifier path for TestFlight/App Review and a
-Production path for live billing; if one shared endpoint must support both, that
-requires an explicitly reviewed routing change before submission. Never accept a
-client entitlement/environment flag as verification.
+The Lambda deployment now independently verifies both Production and Sandbox. See
+[LAMBDA_APPLE_VERIFIER.md](LAMBDA_APPLE_VERIFIER.md) for deployment, the private
+credential installer, pinned refreshes and PHP integration. No unverified client
+field chooses an accepted environment; the legacy standalone mode remains single-
+environment. The actual Apple credentials and private PHP bearer file must be
+installed by the operator before genuine verification can work.
 
 After an authorized rollout, exercise a genuine Sandbox purchase and restore,
 renewal, cancellation, expiry, refund/revocation and notification delivery. Confirm

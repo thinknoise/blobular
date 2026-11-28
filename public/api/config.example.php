@@ -15,9 +15,11 @@ return [
     'cloud_test_account_ids' => '',
     // Keep the existing gate until migration 003, grants and verifier checks pass.
     'cloud_authorization_mode' => 'test-accounts', // then explicitly 'entitlements'
-    'apple_environment' => 'Production',
+    'apple_environment' => 'Production', // Legacy single-environment fallback.
+    'apple_environments' => 'Production', // Set Production,Sandbox only for the verified dual router.
     'apple_product_ids' => 'com.thinknoise.blobular.cloud.monthly', // Confirmed monthly StoreKit product.
-    'apple_verifier_url' => '', // Private HTTPS origin, not the public PHP API.
+    'apple_verifier_url' => '', // Bearer-authenticated verifier HTTPS origin, not the public PHP API.
+    'apple_verifier_secret_file' => '', // Absolute private path outside the web root; preferred for Lambda.
     'apple_verifier_secret' => '', // At least 32 random characters; server only.
     's3_access_key_id' => '',
     's3_secret_access_key' => '',

@@ -19,7 +19,7 @@ function cloudAuthorizationMode(): string
 interface AppleSubscriptionVerifier
 {
     // Implementations return only independently verified, current Apple facts.
-    public function transaction(string $id, string $accountToken): array;
+    public function transaction(string $id, string $accountToken, ?string $expectedEnvironment = null): array;
     public function notification(string $signedPayload): array;
 }
 
@@ -28,7 +28,15 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
     private function request(string $operation, array $payload): array
     {
         $url = cloudSetting('BLOBULAR_APPLE_VERIFIER_URL', 'apple_verifier_url');
-        $secret = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET', 'apple_verifier_secret');
+        $secretFile = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET_FILE', 'apple_verifier_secret_file');
+        if ($secretFile !== '') {
+            if ($secretFile[0] !== '/' || !is_readable($secretFile) || !is_file($secretFile)) {
+                throw new EntitlementError(503, 'Apple verification is not configured.');
+            }
+            $secret = trim((string) file_get_contents($secretFile, false, null, 0, 513));
+        } else {
+            $secret = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET', 'apple_verifier_secret');
+        }
         $parts = parse_url($url);
         if (!$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
@@ -57,8 +65,12 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
         }
         return $result['snapshots'];
     }
-    public function transaction(string $id, string $accountToken): array
-    { return $this->request('transaction', ['transactionId' => $id, 'appAccountToken' => $accountToken]); }
+    public function transaction(string $id, string $accountToken, ?string $expectedEnvironment = null): array
+    {
+        $body = ['transactionId' => $id, 'appAccountToken' => $accountToken];
+        if ($expectedEnvironment !== null) { $body['expectedEnvironment'] = $expectedEnvironment; }
+        return $this->request('transaction', $body);
+    }
     public function notification(string $signedPayload): array
     { return $this->request('notification', ['signedPayload' => $signedPayload]); }
 }
@@ -68,7 +80,7 @@ final class SubscriptionEntitlements
     private PDO $pdo;
     private string $users;
     private AppleSubscriptionVerifier $apple;
-    private string $environment;
+    private array $environments;
     public function __construct(PDO $pdo, array $config, ?AppleSubscriptionVerifier $apple = null)
     {
         $this->users = $config['users_table'];
@@ -77,8 +89,10 @@ final class SubscriptionEntitlements
         }
         $this->pdo = $pdo;
         $this->apple = $apple ?? new RemoteAppleSubscriptionVerifier();
-        $this->environment = cloudSetting('BLOBULAR_APPLE_ENVIRONMENT', 'apple_environment') ?: 'Production';
-        if (!in_array($this->environment, ['Production', 'Sandbox'], true)) {
+        $configured = cloudSetting('BLOBULAR_APPLE_ENVIRONMENTS', 'apple_environments');
+        $this->environments = array_values(array_unique(array_map('trim', explode(',', $configured !== ''
+            ? $configured : (cloudSetting('BLOBULAR_APPLE_ENVIRONMENT', 'apple_environment') ?: 'Production')))));
+        if (count($this->environments) === 0 || array_diff($this->environments, ['Production', 'Sandbox'])) {
             throw new EntitlementError(503, 'Apple environment is invalid.');
         }
     }
@@ -155,7 +169,7 @@ final class SubscriptionEntitlements
         }
         $products = array_filter(array_map('trim', explode(',', cloudSetting('BLOBULAR_APPLE_PRODUCT_IDS', 'apple_product_ids'))));
         if (!preg_match('/^[0-9]{1,64}$/D', $value['originalId']) || !preg_match('/^[0-9]{1,64}$/D', $value['transactionId'])
-            || $value['environment'] !== $this->environment || !in_array($value['productId'], $products, true)
+            || !in_array($value['environment'], $this->environments, true) || !in_array($value['productId'], $products, true)
             || !hash_equals($accountToken, strtolower($value['appAccountToken']))
             || !in_array($value['status'], ['active','expired','revoked','billing_retry','grace'], true)
             || !isset($value['expiresAt'],$value['signedAt'],$value['willRenew'])
@@ -203,11 +217,11 @@ final class SubscriptionEntitlements
             $this->pdo->commit();
         } catch (Throwable $error) { if ($this->pdo->inTransaction()) { $this->pdo->rollBack(); } throw $error; }
     }
-    public function restore(int $user, string $transaction, ?int $now = null): void
+    public function restore(int $user, string $transaction, ?int $now = null, ?string $expectedEnvironment = null): void
     {
         if (!preg_match('/^[0-9]{1,64}$/D', $transaction)) { throw new EntitlementError(400, 'A transaction ID is required.'); }
-        $token = $this->accountToken($user); $facts = $this->apple->transaction($transaction, $token);
-        if (count($facts) !== 1) { throw new EntitlementError(503, 'Invalid Apple verification result.'); }
+        $token = $this->accountToken($user); $facts = $this->apple->transaction($transaction, $token, $expectedEnvironment);
+        if (count($facts) !== 1 || ($expectedEnvironment !== null && ($facts[0]['environment'] ?? null) !== $expectedEnvironment)) { throw new EntitlementError(503, 'Invalid Apple verification result.'); }
         $this->apply($user, $facts[0], $token, $now ?? time());
     }
     public function notification(string $signed): void
@@ -229,16 +243,18 @@ final class SubscriptionEntitlements
         $refreshError = null;
         $query = $this->pdo->prepare("SELECT granted_at FROM `{$this->users}_comp` WHERE user_id=:id AND revoked_at IS NULL");
         $query->execute([':id'=>$user]); $comp = $query->fetchColumn() !== false;
-        $query = $this->pdo->prepare("SELECT * FROM `{$this->users}_subs` WHERE user_id=:id AND environment=:env");
-        $query->execute([':id'=>$user, ':env'=>$this->environment]); $rows = $query->fetchAll(PDO::FETCH_ASSOC);
+        $query = $this->pdo->prepare("SELECT * FROM `{$this->users}_subs` WHERE user_id=:id");
+        $query->execute([':id'=>$user]);
+        $allowed = fn(array $row): bool => in_array($row['environment'], $this->environments, true);
+        $rows = array_filter($query->fetchAll(PDO::FETCH_ASSOC), $allowed);
         if ($refresh && !$comp) {
             foreach ($rows as $row) {
                 if ((int)$row['verified_until'] <= $now) {
-                    try { $this->restore($user, $row['transaction_id'], $now); }
+                    try { $this->restore($user, $row['transaction_id'], $now, $row['environment']); }
                     catch (EntitlementError $error) { $refreshError = $error; }
                 }
             }
-            $query->execute([':id'=>$user, ':env'=>$this->environment]); $rows = $query->fetchAll(PDO::FETCH_ASSOC);
+            $query->execute([':id'=>$user]); $rows = array_filter($query->fetchAll(PDO::FETCH_ASSOC), $allowed);
         }
         // Verification can cross an expiry boundary; authorize at the current time.
         if ($liveClock) { $now = time(); }
