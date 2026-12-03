@@ -51,8 +51,7 @@ export BLOBULAR_HOST='existing-ssh-host-or-alias'
 export BLOBULAR_DOCUMENT_ROOT='/actual/hosting/document/root'
 export BLOBULAR_API_DIR='/actual/hosting/document/root/blobular/api'
 export BLOBULAR_PRIVATE_DIR='/actual/private/directory/outside/all/document/roots'
-export BLOBULAR_RELEASE='/tmp/blobular-cloud-entitlements-release/unpacked'
-mkdir -p "$BLOBULAR_RELEASE"
+export BLOBULAR_RELEASE="$(mktemp -d /tmp/blobular-entitlements-unpack.XXXXXX)"
 unzip /tmp/blobular-cloud-entitlements-release/blobular-entitlements.zip \
   -d "$BLOBULAR_RELEASE"
 ```
@@ -68,9 +67,9 @@ unzip /tmp/blobular-cloud-entitlements-release/blobular-entitlements.zip \
    deleting files or replacing `config.php`. Upload the private tools separately:
 
    ```sh
-   rsync -av --exclude='config.php*' --exclude='.config.php*' \
+   rsync -av --checksum --exclude='config.php*' --exclude='.config.php*' \
      "$BLOBULAR_RELEASE/api/" "$BLOBULAR_HOST:$BLOBULAR_API_DIR/"
-   rsync -av "$BLOBULAR_RELEASE/private-tools/" \
+   rsync -av --checksum "$BLOBULAR_RELEASE/private-tools/" \
      "$BLOBULAR_HOST:$BLOBULAR_PRIVATE_DIR/entitlement-tools/"
    ```
 
@@ -99,6 +98,8 @@ unzip /tmp/blobular-cloud-entitlements-release/blobular-entitlements.zip \
      --document-root="$BLOBULAR_DOCUMENT_ROOT" \
      --backup-file="$BLOBULAR_PRIVATE_DIR/config-before-entitlements-$(date +%Y%m%d-%H%M%S).php"
    ```
+
+   The tool checks private token paths against both their requested and resolved locations, rejects embedded token CR/LF, and preserves UID/GID/mode before publishing. Backups and staging files require verified owner-only permissions before any credentials are written.
 
    The tool changes only `cloud_authorization_mode` unless explicit Apple options
    are supplied. It locks/checks the existing file, creates a mode-600 private
@@ -153,6 +154,7 @@ approved apply command with a fresh backup name:
 ```sh
 php "$BLOBULAR_PRIVATE_DIR/entitlement-tools/configure-entitlements.php" \
   --api-dir="$BLOBULAR_API_DIR" \
+  --document-root="$BLOBULAR_DOCUMENT_ROOT" \
   --apple-secret-file="$BLOBULAR_PRIVATE_DIR/apple-verifier-token" \
   --apple-verifier-url='https://u4ib6eajtb.execute-api.us-west-2.amazonaws.com'
 ```
@@ -229,3 +231,22 @@ Unknown failures remain fail-closed and never become a fake expiry or entitlemen
 - Genuine Apple purchase/restore and the production Dirty Tuba upload remain
   operator/device checks after the approved configuration rollout. They are not
   represented as passed by these local fixtures.
+
+Copilot review corrections require rebuilding the earlier archive. Extract every release into a fresh empty directory and use checksum-based transfers; deterministic archive timestamps cannot safely drive rsync change detection. Packaging uses a fixed runtime-file allowlist and rejects symlink inputs before reading or hashing.
+
+## Copilot correction validation — December 3, 2026
+
+The single targeted correction pass passed: four changed PHP files linted,
+54 SQLite entitlement checks, 13 authenticated HTTP/operator tests and five
+release-packaging/file-protection tests. Native SubscriptionTests and
+SubscriptionPersistenceTests passed (31 tests across two suites), including
+retention of finalized microphone takes during recoverable backend failures.
+Result: `/tmp/blobular-subscription-review-validation.xcresult`; log:
+`/tmp/blobular-subscription-review-validation.log`. The HTTP fixture initially
+could not bind localhost in the sandbox; it ran successfully with that access.
+The previously documented StoreKit catalog smoke was not repeated.
+
+The release now uses an explicit runtime allowlist and rejects symlink inputs.
+Extract into a fresh directory and use checksum comparison for both transfers.
+Secret and backup paths must remain private through canonical ancestors; token
+CR/LF, failed permission changes and metadata mismatches abort publication.

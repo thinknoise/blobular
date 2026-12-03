@@ -301,7 +301,7 @@ function cloudAudioEndpoint(bool $collection): void
     } catch (EntitlementError $exception) {
         respond($exception->status, ['ok' => false, 'message' => $exception->getMessage(), 'code' => $exception->errorCode]);
     } catch (ObjectStoreFailure $exception) {
-        respond(503, ['ok' => false, 'code' => 'storage_unavailable', 'message' => 'Cloud storage unavailable. Retry the pending operation later; your Local recording is kept.']);
+        respond(503, ['ok' => false, 'code' => 'storage_unavailable', 'message' => 'Cloud storage unavailable. Refresh and retry the Cloud operation later, or contact support.']);
     } catch (Throwable $exception) {
         respond(500, ['ok' => false, 'message' => 'Unable to access cloud library.']);
     }

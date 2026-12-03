@@ -173,11 +173,44 @@ class EntitlementHTTPTests(SoundHTTPTests):
             preview=subprocess.run(args,env=env,capture_output=True,text=True,check=True)
             self.assertEqual(json.loads(preview.stdout)['changedKeys'],['cloud_authorization_mode'])
             self.assertEqual(config.read_text(),original)
-            backup=self.directory/'private-backup.php'
-            applied=subprocess.run([*args,'--apply','--document-root='+str(self.api),'--backup-file='+str(backup)],env=env,capture_output=True,text=True,check=True)
+            import tempfile
+            private_directory=tempfile.TemporaryDirectory(prefix='blobular-private-rollout-')
+            self.addCleanup(private_directory.cleanup)
+            private=Path(private_directory.name)
+            public_backup=self.directory/'not-private.php'
+            rejected=subprocess.run([*args,'--apply','--document-root='+str(self.directory),'--backup-file='+str(public_backup)],env=env,capture_output=True,text=True)
+            self.assertNotEqual(rejected.returncode,0)
+            self.assertFalse(public_backup.exists())
+            self.assertEqual(config.read_text(),original)
+            private_token=private/'token'
+            private_token.write_text('fixture-token-'*4)
+            public_token=self.directory/'public-token'
+            public_token.write_text('fixture-token-'*4)
+            public_alias=self.directory/'alias-token'
+            public_alias.symlink_to(private_token)
+            public_directory_alias=self.directory/'alias-directory'
+            public_directory_alias.symlink_to(private,target_is_directory=True)
+            private_alias=private/'alias-token'
+            private_alias.symlink_to(public_token)
+            bad_token=private/'multiline-token'
+            bad_token.write_text('a'*32+'\nb'*16)
+            for token_file in (public_token,public_alias,public_directory_alias/'token',private_alias,bad_token):
+                result=subprocess.run([*args,'--document-root='+str(self.directory),'--apple-secret-file='+str(token_file),'--apple-verifier-url=https://fixture.invalid'],env=env,capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0,str(token_file))
+                self.assertEqual(config.read_text(),original)
+            valid=subprocess.run([*args,'--document-root='+str(self.directory),'--apple-secret-file='+str(private_token),'--apple-verifier-url=https://fixture.invalid'],env=env,capture_output=True,text=True,check=True)
+            self.assertTrue(json.loads(valid.stdout)['dryRun'])
+            self.assertEqual(config.read_text(),original)
+            config.chmod(0o640)
+            original_stat=config.stat()
+            backup=private/'private-backup.php'
+            applied=subprocess.run([*args,'--apply','--document-root='+str(self.directory),'--backup-file='+str(backup)],env=env,capture_output=True,text=True,check=True)
             self.assertTrue(json.loads(applied.stdout)['applied'])
             self.assertEqual(backup.read_text(),original)
             self.assertEqual(backup.stat().st_mode & 0o777,0o600)
+            final_stat=config.stat()
+            self.assertEqual((final_stat.st_uid,final_stat.st_gid,final_stat.st_mode & 0o777),
+                             (original_stat.st_uid,original_stat.st_gid,original_stat.st_mode & 0o777))
             value=subprocess.run(['php','-r','echo json_encode(require $argv[1]);',str(config)],capture_output=True,text=True,check=True)
             actual=json.loads(value.stdout)
             self.assertEqual(actual['cloud_authorization_mode'],'entitlements')
@@ -195,6 +228,33 @@ class EntitlementHTTPTests(SoundHTTPTests):
                 db.execute('DELETE FROM fixture_users_comp WHERE user_id=5')
                 db.execute('DELETE FROM fixture_users_ent_log WHERE user_id=5')
                 db.execute('DELETE FROM fixture_users WHERE id=5')
+
+    def test_invalid_rollout_type_is_not_reported_as_storage_failure(self):
+        token=self.login()['sessionToken']
+        config=(self.api/'config.php').read_text().replace("'cloud_authorization_mode'=>'entitlements'", "'cloud_authorization_mode'=>['invalid']")
+        (self.api/'config.php').write_text(config)
+        for path,method,data in [('subscription.php','GET',None),('sounds.php','POST',self.input)]:
+            status,body,_=self.request(path,method,data,token)
+            self.assertEqual(status,503)
+            self.assertEqual(body['code'],'subscription_configuration_required')
+
+    def test_invalid_apple_setting_types_have_apple_configuration_codes(self):
+        base=(self.api/'config.php').read_text()
+        for key in ('apple_verifier_url','apple_verifier_secret_file','apple_verifier_secret','apple_product_ids'):
+            (self.api/'config.php').write_text(base.replace('return [', "return ['"+key+"'=>['invalid'],",1))
+            code='require $argv[1]."/_entitlements.php"; try { appleSetting("UNUSED",$argv[2]); exit(2); } catch (EntitlementError $e) { echo json_encode([$e->status,$e->errorCode]); }'
+            result=subprocess.run(['php','-r',code,str(self.api),key],capture_output=True,text=True,check=True)
+            self.assertEqual(json.loads(result.stdout),[503,'apple_configuration_required'])
+        (self.api/'config.php').write_text(base)
+
+    def test_client_errors_have_non_outage_codes(self):
+        token=self.login()['sessionToken']
+        status,body,_=self.request('subscription.php','POST',{'active':True},token)
+        self.assertEqual((status,body['code']),(400,'invalid_request'))
+        status,body,_=self.request('sounds.php','POST',self.input,token)
+        self.assertEqual((status,body['code']),(403,'subscription_required'))
+        result=subprocess.run(['php','-r','require $argv[1]."/_entitlements.php"; echo (new EntitlementError(409,"fixture conflict"))->errorCode;',str(self.api)],capture_output=True,text=True,check=True)
+        self.assertEqual(result.stdout,'subscription_conflict')
 
     def test_public_notifications_cannot_assert_entitlements(self):
         self.assertEqual(self.request('app-store-notifications.php','GET')[0],405)

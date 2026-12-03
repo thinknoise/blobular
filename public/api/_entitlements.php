@@ -6,17 +6,31 @@ final class EntitlementError extends RuntimeException
 {
     public int $status;
     public string $errorCode;
-    public function __construct(int $status, string $message, string $errorCode = 'subscription_unavailable') {
-        parent::__construct($message); $this->status = $status; $this->errorCode = $errorCode;
+    public function __construct(int $status, string $message, ?string $errorCode = null) {
+        parent::__construct($message); $this->status = $status; $this->errorCode = $errorCode ?? match ($status) {
+            400 => 'invalid_request', 403 => 'subscription_required', 409 => 'subscription_conflict',
+            default => 'subscription_unavailable'
+        };
     }
 }
 
 function cloudAuthorizationMode(): string
 {
-    $mode = cloudSetting('BLOBULAR_CLOUD_AUTHORIZATION_MODE', 'cloud_authorization_mode');
+    try { $mode = cloudSetting('BLOBULAR_CLOUD_AUTHORIZATION_MODE', 'cloud_authorization_mode'); }
+    catch (ObjectStoreFailure $error) {
+        throw new EntitlementError(503, 'Cloud entitlement rollout configuration is invalid. Contact support.', 'subscription_configuration_required');
+    }
     if ($mode === '' || $mode === 'test-accounts') { return 'test-accounts'; }
     if ($mode !== 'entitlements') { throw new EntitlementError(503, 'Cloud entitlement rollout is not enabled. Contact support; do not purchase again.', 'subscription_configuration_required'); }
     return $mode;
+}
+
+function appleSetting(string $environment, string $key): string
+{
+    try { return cloudSetting($environment, $key); }
+    catch (ObjectStoreFailure $error) {
+        throw new EntitlementError(503, 'Apple verification configuration is invalid. Contact support.', 'apple_configuration_required');
+    }
 }
 
 interface AppleSubscriptionVerifier
@@ -31,15 +45,15 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
     private function request(string $operation, array $payload): array
     {
         if (!function_exists('curl_init')) { throw new EntitlementError(503, 'Apple verification requires PHP cURL. Contact support.', 'apple_configuration_required'); }
-        $url = cloudSetting('BLOBULAR_APPLE_VERIFIER_URL', 'apple_verifier_url');
-        $secretFile = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET_FILE', 'apple_verifier_secret_file');
+        $url = appleSetting('BLOBULAR_APPLE_VERIFIER_URL', 'apple_verifier_url');
+        $secretFile = appleSetting('BLOBULAR_APPLE_VERIFIER_SECRET_FILE', 'apple_verifier_secret_file');
         if ($secretFile !== '') {
             if ($secretFile[0] !== '/' || !is_readable($secretFile) || !is_file($secretFile)) {
                 throw new EntitlementError(503, 'Apple verification is not configured. Contact support; your purchase can be retried.', 'apple_configuration_required');
             }
             $secret = trim((string) file_get_contents($secretFile, false, null, 0, 513));
         } else {
-            $secret = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET', 'apple_verifier_secret');
+            $secret = appleSetting('BLOBULAR_APPLE_VERIFIER_SECRET', 'apple_verifier_secret');
         }
         $parts = parse_url($url);
         if (!$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
@@ -178,7 +192,7 @@ final class SubscriptionEntitlements
         foreach (['originalId','transactionId','productId','environment','appAccountToken','status'] as $key) {
             if (!isset($value[$key]) || !is_string($value[$key])) { throw new EntitlementError(503, 'Invalid Apple verification result.'); }
         }
-        $products = array_filter(array_map('trim', explode(',', cloudSetting('BLOBULAR_APPLE_PRODUCT_IDS', 'apple_product_ids'))));
+        $products = array_filter(array_map('trim', explode(',', appleSetting('BLOBULAR_APPLE_PRODUCT_IDS', 'apple_product_ids'))));
         if (!preg_match('/^[0-9]{1,64}$/D', $value['originalId']) || !preg_match('/^[0-9]{1,64}$/D', $value['transactionId'])
             || !in_array($value['environment'], $this->acceptedEnvironments(), true) || !in_array($value['productId'], $products, true)
             || !hash_equals($accountToken, strtolower($value['appAccountToken']))

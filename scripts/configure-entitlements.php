@@ -2,6 +2,7 @@
 // Private operator CLI. Never publish scripts/ or this tool under a document root.
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require_once __DIR__ . '/entitlement-files.php';
 $options = getopt('', ['api-dir:', 'apply', 'backup-file:', 'document-root:', 'apple-secret-file:', 'apple-verifier-url:']);
 try {
     $api = realpath($options['api-dir'] ?? '');
@@ -44,14 +45,24 @@ try {
     if ((int)$query->fetchColumn() < 1) { throw new RuntimeException('Dirty Tuba grant has no matching audit. Review the existing audit; this tool never rewrites grants.'); }
     // Syntax/presence only: no S3 request, Apple request, migration or DB write.
     cloudStorageConfig();
+    $documentRoot = null;
+    if (isset($options['apply']) || isset($options['apple-secret-file']) || isset($options['apple-verifier-url'])) {
+        $documentRoot = realpath($options['document-root'] ?? '');
+        if ($documentRoot === false || !str_starts_with($api . '/', $documentRoot . '/')) {
+            throw new RuntimeException('Supply --document-root with the actual hosting document root containing the API.');
+        }
+    }
     $updated = $values;
     $updated['cloud_authorization_mode'] = 'entitlements';
     if (isset($options['apple-secret-file']) || isset($options['apple-verifier-url'])) {
         $secret = $options['apple-secret-file'] ?? '';
         $url = $options['apple-verifier-url'] ?? '';
+        if (!is_string($secret)) { throw new RuntimeException('A private token-file path is required.'); }
+        rolloutRequirePrivatePath($secret, $documentRoot);
+        $token = is_file($secret) && is_readable($secret) ? trim((string)file_get_contents($secret, false, null, 0, 513)) : '';
         $parts = parse_url($url);
         if (!is_string($secret) || !str_starts_with($secret, '/') || !is_file($secret) || !is_readable($secret)
-            || strlen(trim((string)file_get_contents($secret, false, null, 0, 513))) < 32
+            || strlen($token) < 32 || preg_match('/[\r\n]/', $token)
             || !$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
             throw new RuntimeException('Supply both a readable private --apple-secret-file and a valid HTTPS --apple-verifier-url.');
@@ -70,16 +81,10 @@ try {
     if (!isset($options['apply'])) { echo json_encode($report), "\n"; exit; }
     if (count($changed) === 0) { $report['applied']=false; echo json_encode($report), "\n"; exit; }
     $backup = $options['backup-file'] ?? '';
-    $backupParent = is_string($backup) ? realpath(dirname($backup)) : false;
-    $documentRoot = realpath($options['document-root'] ?? '');
-    if ($documentRoot === false || !str_starts_with($api . '/', $documentRoot . '/')) {
-        throw new RuntimeException('Supply --document-root with the actual hosting document root containing the API.');
+    if (!is_string($backup) || file_exists($backup) || is_link($backup)) {
+        throw new RuntimeException('Use a new private --backup-file.');
     }
-    $publicParent = $documentRoot . '/';
-    if ($backupParent === false || !str_starts_with($backup, '/') || file_exists($backup)
-        || str_starts_with($backupParent . '/', $publicParent)) {
-        throw new RuntimeException('Use a new --backup-file in an existing private directory outside the public site.');
-    }
+    rolloutRequirePrivatePath($backup, $documentRoot);
     if (function_exists('posix_geteuid') && fileowner($path) !== posix_geteuid()) {
         throw new RuntimeException('Run as the existing config.php owner to preserve ownership.');
     }
@@ -88,18 +93,12 @@ try {
     $temporary = $api . '/.config.php.rollout-' . bin2hex(random_bytes(8));
     try {
         if (file_get_contents($path) !== $original) { throw new RuntimeException('Configuration changed during preflight. Run the preview again.'); }
-        $handle = fopen($backup, 'x');
-        if ($handle === false) { throw new RuntimeException('Cannot create private backup.'); }
-        chmod($backup, 0600);
-        $written = fwrite($handle, $original); fclose($handle);
-        if ($written !== strlen($original)) { throw new RuntimeException('Private backup was incomplete; host configuration unchanged.'); }
+        $metadata = fstat($lock);
+        if ($metadata === false) { throw new RuntimeException('Cannot read original configuration metadata.'); }
+        rolloutWriteProtectedFile($backup, $original);
         $contents = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($updated, true) . ";\n";
-        $staging = fopen($temporary, 'x');
-        if ($staging === false) { throw new RuntimeException('Cannot stage configuration.'); }
-        chmod($temporary, 0600);
-        $written = fwrite($staging, $contents); fclose($staging);
-        if ($written !== strlen($contents)) { throw new RuntimeException('Cannot stage configuration.'); }
-        chmod($temporary, fileperms($path) & 0777);
+        rolloutWriteProtectedFile($temporary, $contents);
+        rolloutPreserveMetadata($temporary, $metadata);
         if (!rename($temporary, $path)) { throw new RuntimeException('Cannot publish configuration.'); }
     } finally {
         if (is_file($temporary)) { unlink($temporary); }
