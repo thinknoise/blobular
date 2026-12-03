@@ -2,12 +2,14 @@
 // Private CLI only; nothing in this directory is copied into dist/.
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
-require dirname(__DIR__) . '/public/api/_bootstrap.php';
-require_once dirname(__DIR__) . '/public/api/_entitlements.php';
 register_shutdown_function(static function (): void { if (http_response_code() >= 400) { exit(1); } });
 
 try {
-    $options = getopt('', ['action:', 'user-id:', 'expected-email:', 'actor:', 'reason:', 'apply', 'launch-accounts']);
+    $options = getopt('', ['action:', 'user-id:', 'expected-email:', 'actor:', 'reason:', 'apply', 'launch-accounts', 'api-dir:']);
+    $api = isset($options['api-dir']) ? realpath($options['api-dir']) : dirname(__DIR__) . '/public/api';
+    if ($api === false || !is_file($api . '/_entitlements.php')) { throw new RuntimeException(); }
+    require $api . '/_bootstrap.php';
+    require_once $api . '/_entitlements.php';
     foreach (['action','actor','reason'] as $key) {
         if (!isset($options[$key]) || !is_string($options[$key]) || $options[$key] === '') { throw new RuntimeException(); }
     }

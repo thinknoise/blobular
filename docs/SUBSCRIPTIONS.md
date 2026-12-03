@@ -2,7 +2,7 @@
 
 Repository work does not itself migrate, grant access, configure production or deploy.
 See [production submission status](PRODUCTION_SUBMISSION.md) for current evidence;
-do not repeat completed migrations or grants. The existing test-account upload gate remains the default.
+do not repeat completed migrations or grants. The existing test-account upload gate remains the default until the explicit configuration step in [ENTITLEMENT_ROLLOUT.md](ENTITLEMENT_ROLLOUT.md).
 The confirmed StoreKit product is `com.thinknoise.blobular.cloud.monthly`.
 Configure its $4.99/month auto-renewable offer in App Store Connect; no client
 price or entitlement flag is authoritative. No Web checkout is introduced.
@@ -243,3 +243,18 @@ The authenticated `account-deletion.php` endpoint records pending requests using
 the existing migration 003 audit table. It never cancels Apple billing or changes
 upload restrictions. See [ACCOUNT_DELETION.md](ACCOUNT_DELETION.md) for ownership,
 password, idempotency and manual-processing safeguards.
+
+## December 3 entitlement integration repair
+
+See [the deployment runbook](ENTITLEMENT_ROLLOUT.md) and API-only release packager.
+Complimentary status/upload is now independent of missing, malformed or unavailable
+Apple configuration. Native product lookup is independent of server authorization,
+and an old Apple retry cannot revoke a freshly confirmed complimentary grant.
+Typed error codes identify rollout/schema/verifier/storage failures. The private
+configuration tool defaults to read-only preview, requires Dirty Tuba's existing
+ID/email and audited grant, preserves all unrelated settings, and changes no DB rows.
+Enabling entitlements for complimentary/free accounts no longer waits for Apple
+credential installation; paid purchases still require the real verifier. Nothing
+in this repair deploys or switches production configuration automatically.
+
+Validation for the repair: 54 SQLite checks and 10 backend HTTP/operator tests passed. Native compiled; 47/48 focused functions passed, with the local StoreKit catalog smoke failing before product availability. No repeated simulator or UI cycles were run. See the rollout runbook for the exact limitation and approval boundary.

@@ -17,7 +17,7 @@ try {
     (new SubscriptionEntitlements(createPdo($config), $config))->notification($input['signedPayload']);
     respond(200, ['ok'=>true]);
 } catch (EntitlementError $error) {
-    respond($error->status, ['ok'=>false, 'message'=>$error->getMessage()]);
+    respond($error->status, ['ok'=>false, 'message'=>$error->getMessage(), 'code'=>$error->errorCode]);
 } catch (Throwable $error) {
     respond(503, ['ok'=>false, 'message'=>'Notification processing is unavailable.']);
 }

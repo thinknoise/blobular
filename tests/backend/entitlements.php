@@ -225,7 +225,10 @@ $check(in_array('Sandbox',$apple->expectedEnvironments,true),'stale Sandbox refr
 $apple->facts=[$prod];
 $denied(fn()=>$dual->restore(4,'8101',$now,'Sandbox'),503,'refresh rejects a cross-environment verifier response');
 putenv('BLOBULAR_APPLE_ENVIRONMENTS=Production,LocalTesting');
-$denied(fn()=>new SubscriptionEntitlements($pdo,$config,$apple),503,'unsupported environment configuration fails closed');
+$invalid = new SubscriptionEntitlements($pdo,$config,$apple);
+$check($invalid->status(5)['active'],'invalid Apple configuration cannot block a complimentary grant');
+$denied(fn()=>$invalid->restore(4,'8101',$now),503,'unsupported environment configuration fails closed for Apple purchases');
+$denied(fn()=>$invalid->requireSubscriber(1),503,'invalid Apple configuration cannot authorize paid access');
 putenv('BLOBULAR_APPLE_ENVIRONMENTS');
 putenv('BLOBULAR_CLOUD_AUTHORIZATION_MODE');
 requireCloudAudioWriteAccess(6);
