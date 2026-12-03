@@ -6,8 +6,8 @@ migration and server-only storage configuration require separate setup.
 
 PHP/MySQL accounts remain authoritative. Existing numeric IDs and bcrypt hashes
 are preserved. No production AWS resources, objects, or IAM policies were changed. Audio
-operations are implemented separately in the linked API; subscriptions remain out
-of scope.
+operations and subscriptions have separate authorization boundaries. See
+[subscription rollout](../../docs/ENTITLEMENT_ROLLOUT.md) for the current repair.
 
 ## Contract
 

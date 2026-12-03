@@ -5,14 +5,17 @@ require_once __DIR__ . '/_s3.php';
 final class EntitlementError extends RuntimeException
 {
     public int $status;
-    public function __construct(int $status, string $message) { parent::__construct($message); $this->status = $status; }
+    public string $errorCode;
+    public function __construct(int $status, string $message, string $errorCode = 'subscription_unavailable') {
+        parent::__construct($message); $this->status = $status; $this->errorCode = $errorCode;
+    }
 }
 
 function cloudAuthorizationMode(): string
 {
     $mode = cloudSetting('BLOBULAR_CLOUD_AUTHORIZATION_MODE', 'cloud_authorization_mode');
     if ($mode === '' || $mode === 'test-accounts') { return 'test-accounts'; }
-    if ($mode !== 'entitlements') { throw new EntitlementError(503, 'Cloud authorization is not configured.'); }
+    if ($mode !== 'entitlements') { throw new EntitlementError(503, 'Cloud entitlement rollout is not enabled. Contact support; do not purchase again.', 'subscription_configuration_required'); }
     return $mode;
 }
 
@@ -27,11 +30,12 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
 {
     private function request(string $operation, array $payload): array
     {
+        if (!function_exists('curl_init')) { throw new EntitlementError(503, 'Apple verification requires PHP cURL. Contact support.', 'apple_configuration_required'); }
         $url = cloudSetting('BLOBULAR_APPLE_VERIFIER_URL', 'apple_verifier_url');
         $secretFile = cloudSetting('BLOBULAR_APPLE_VERIFIER_SECRET_FILE', 'apple_verifier_secret_file');
         if ($secretFile !== '') {
             if ($secretFile[0] !== '/' || !is_readable($secretFile) || !is_file($secretFile)) {
-                throw new EntitlementError(503, 'Apple verification is not configured.');
+                throw new EntitlementError(503, 'Apple verification is not configured. Contact support; your purchase can be retried.', 'apple_configuration_required');
             }
             $secret = trim((string) file_get_contents($secretFile, false, null, 0, 513));
         } else {
@@ -41,7 +45,7 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
         if (!$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
             || strlen($secret) < 32 || preg_match('/[\r\n]/', $secret)) {
-            throw new EntitlementError(503, 'Apple verification is not configured.');
+            throw new EntitlementError(503, 'Apple verification is not configured. Contact support; your purchase can be retried.', 'apple_configuration_required');
         }
         $curl = curl_init(rtrim($url, '/') . '/' . $operation);
         $body = '';
@@ -61,7 +65,7 @@ final class RemoteAppleSubscriptionVerifier implements AppleSubscriptionVerifier
         if ($success !== false && $status === 400) { throw new EntitlementError(400, 'Apple purchase verification failed.'); }
         if ($success === false || $status !== 200 || !is_array($result) || ($result['verified'] ?? false) !== true
             || !isset($result['snapshots']) || !is_array($result['snapshots']) || count($result['snapshots']) > 20) {
-            throw new EntitlementError(503, 'Apple verification is unavailable.');
+            throw new EntitlementError(503, 'Apple verification is unavailable. Retry later; do not purchase again.', 'apple_verification_unavailable');
         }
         return $result['snapshots'];
     }
@@ -80,7 +84,7 @@ final class SubscriptionEntitlements
     private PDO $pdo;
     private string $users;
     private AppleSubscriptionVerifier $apple;
-    private array $environments;
+    private ?array $environments = null;
     public function __construct(PDO $pdo, array $config, ?AppleSubscriptionVerifier $apple = null)
     {
         $this->users = $config['users_table'];
@@ -89,12 +93,19 @@ final class SubscriptionEntitlements
         }
         $this->pdo = $pdo;
         $this->apple = $apple ?? new RemoteAppleSubscriptionVerifier();
-        $configured = cloudSetting('BLOBULAR_APPLE_ENVIRONMENTS', 'apple_environments');
-        $this->environments = array_values(array_unique(array_map('trim', explode(',', $configured !== ''
-            ? $configured : (cloudSetting('BLOBULAR_APPLE_ENVIRONMENT', 'apple_environment') ?: 'Production')))));
-        if (count($this->environments) === 0 || array_diff($this->environments, ['Production', 'Sandbox'])) {
-            throw new EntitlementError(503, 'Apple environment is invalid.');
+    }
+    private function acceptedEnvironments(): array
+    {
+        if ($this->environments !== null) { return $this->environments; }
+        try {
+            $configured = cloudSetting('BLOBULAR_APPLE_ENVIRONMENTS', 'apple_environments');
+            $values = array_values(array_unique(array_map('trim', explode(',', $configured !== ''
+                ? $configured : (cloudSetting('BLOBULAR_APPLE_ENVIRONMENT', 'apple_environment') ?: 'Production')))));
+        } catch (ObjectStoreFailure $error) { $values = []; }
+        if (count($values) === 0 || array_diff($values, ['Production', 'Sandbox'])) {
+            throw new EntitlementError(503, 'Apple environment is not configured. Contact support.', 'apple_configuration_required');
         }
+        return $this->environments = $values;
     }
     private function lock(): string { return $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : ''; }
     private function user(int $user, ?string $email = null): array
@@ -169,7 +180,7 @@ final class SubscriptionEntitlements
         }
         $products = array_filter(array_map('trim', explode(',', cloudSetting('BLOBULAR_APPLE_PRODUCT_IDS', 'apple_product_ids'))));
         if (!preg_match('/^[0-9]{1,64}$/D', $value['originalId']) || !preg_match('/^[0-9]{1,64}$/D', $value['transactionId'])
-            || !in_array($value['environment'], $this->environments, true) || !in_array($value['productId'], $products, true)
+            || !in_array($value['environment'], $this->acceptedEnvironments(), true) || !in_array($value['productId'], $products, true)
             || !hash_equals($accountToken, strtolower($value['appAccountToken']))
             || !in_array($value['status'], ['active','expired','revoked','billing_retry','grace'], true)
             || !isset($value['expiresAt'],$value['signedAt'],$value['willRenew'])
@@ -220,6 +231,7 @@ final class SubscriptionEntitlements
     public function restore(int $user, string $transaction, ?int $now = null, ?string $expectedEnvironment = null): void
     {
         if (!preg_match('/^[0-9]{1,64}$/D', $transaction)) { throw new EntitlementError(400, 'A transaction ID is required.'); }
+        $this->acceptedEnvironments();
         $token = $this->accountToken($user); $facts = $this->apple->transaction($transaction, $token, $expectedEnvironment);
         if (count($facts) !== 1 || ($expectedEnvironment !== null && ($facts[0]['environment'] ?? null) !== $expectedEnvironment)) { throw new EntitlementError(503, 'Invalid Apple verification result.'); }
         $this->apply($user, $facts[0], $token, $now ?? time());
@@ -238,6 +250,14 @@ final class SubscriptionEntitlements
     }
     public function status(int $user, bool $refresh = true, ?int $now = null): array
     {
+        try { return $this->readStatus($user, $refresh, $now); }
+        catch (PDOException $error) {
+            error_log('Blobular subscription status database failure; SQLSTATE=' . $error->getCode());
+            throw new EntitlementError(503, 'Subscription grant storage is unavailable. Contact support; recordings are unchanged.', 'subscription_schema_unavailable');
+        }
+    }
+    private function readStatus(int $user, bool $refresh, ?int $now): array
+    {
         $liveClock = $now === null;
         $now = $now ?? time();
         $refreshError = null;
@@ -245,8 +265,15 @@ final class SubscriptionEntitlements
         $query->execute([':id'=>$user]); $comp = $query->fetchColumn() !== false;
         $query = $this->pdo->prepare("SELECT * FROM `{$this->users}_subs` WHERE user_id=:id");
         $query->execute([':id'=>$user]);
-        $allowed = fn(array $row): bool => in_array($row['environment'], $this->environments, true);
-        $rows = array_filter($query->fetchAll(PDO::FETCH_ASSOC), $allowed);
+        $allRows = $query->fetchAll(PDO::FETCH_ASSOC);
+        // Apple configuration cannot veto an independent database-backed grant.
+        $environments = [];
+        if (count($allRows) > 0) {
+            try { $environments = $this->acceptedEnvironments(); }
+            catch (EntitlementError $error) { if (!$comp) { throw $error; } }
+        }
+        $allowed = static fn(array $row): bool => in_array($row['environment'], $environments, true);
+        $rows = array_filter($allRows, $allowed);
         if ($refresh && !$comp) {
             foreach ($rows as $row) {
                 if ((int)$row['verified_until'] <= $now) {

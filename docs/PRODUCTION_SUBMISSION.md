@@ -1,5 +1,11 @@
 # Production subscription submission status
 
+December 3 repair: see [ENTITLEMENT_ROLLOUT.md](ENTITLEMENT_ROLLOUT.md) for the
+new preview/apply tool and API-only package. It supersedes the earlier sequence
+that waited for Apple readiness before enabling complimentary authorization.
+Production changes still require approval; existing grants must be verified, not
+blindly reapplied. The November evidence below remains historical.
+
 Evidence reviewed November 27, 2026. This document authorizes no production writes,
 deployment, account changes or upload-policy changes.
 
